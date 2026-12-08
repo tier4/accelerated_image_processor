@@ -15,6 +15,7 @@
 #include "accelerated_image_processor_pipeline/builder.hpp"
 
 #include "accelerated_image_processor_pipeline/rectifier.hpp"
+#include "accelerated_image_processor_pipeline/resizer.hpp"
 
 #include <memory>
 #include <utility>
@@ -29,6 +30,15 @@ std::unique_ptr<Rectifier> create_rectifier()
   return make_opencv_cuda_rectifier();
 #else
   return make_cpu_rectifier();
+#endif
+}
+
+std::unique_ptr<Resizer> create_resizer()
+{
+#ifdef NPP_AVAILABLE
+  return make_npp_resizer();
+#else
+  return make_cpu_resizer();
 #endif
 }
 }  // namespace accelerated_image_processor::pipeline

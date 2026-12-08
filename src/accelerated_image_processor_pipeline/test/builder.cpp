@@ -15,6 +15,7 @@
 #include "accelerated_image_processor_pipeline/builder.hpp"
 
 #include "accelerated_image_processor_pipeline/rectifier.hpp"
+#include "accelerated_image_processor_pipeline/resizer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -79,5 +80,40 @@ TEST(TestRectifierBuilder, CreateRectifier3)
 
   auto rectifier = create_rectifier<DummyClass, &DummyClass::dummy_function>(&dummy);
   check_rectifier_type(rectifier);
+}
+
+namespace
+{
+#ifdef NPP_AVAILABLE
+constexpr auto ExpectedResizerBackend = ResizerBackend::NPP;
+#else
+constexpr auto ExpectedResizerBackend = ResizerBackend::CPU;
+#endif
+
+void check_resizer_type(const std::unique_ptr<Resizer> & resizer)
+{
+  ASSERT_NE(resizer, nullptr);
+  EXPECT_EQ(resizer->backend(), ExpectedResizerBackend);
+}
+}  // namespace
+
+TEST(TestResizerBuilder, CreateResizer1)
+{
+  auto resizer = create_resizer();
+  check_resizer_type(resizer);
+}
+
+TEST(TestResizerBuilder, CreateResizer2)
+{
+  auto resizer = create_resizer(&dummy_function);
+  check_resizer_type(resizer);
+}
+
+TEST(TestResizerBuilder, CreateResizer3)
+{
+  DummyClass dummy;
+
+  auto resizer = create_resizer<DummyClass, &DummyClass::dummy_function>(&dummy);
+  check_resizer_type(resizer);
 }
 }  // namespace accelerated_image_processor::pipeline

@@ -15,6 +15,7 @@
 #pragma once
 
 #include "accelerated_image_processor_pipeline/rectifier.hpp"
+#include "accelerated_image_processor_pipeline/resizer.hpp"
 
 #include <accelerated_image_processor_common/datatype.hpp>
 
@@ -59,6 +60,46 @@ template <typename Obj, void (Obj::*Method)(const common::Image &)>
 inline std::unique_ptr<Rectifier> create_rectifier(Obj * obj)
 {
   auto processor = create_rectifier();
+  processor->register_postprocess<Obj, Method>(obj);
+  return processor;
+}
+
+/**
+ * @brief Create a resizer object. The NPP backend is used if available, otherwise the CPU one.
+ *
+ * @return std::unique_ptr<Resizer>
+ */
+std::unique_ptr<Resizer> create_resizer();
+
+/**
+ * @brief Create a resizer object with a free function for the postprocess.
+ *
+ * @tparam F The type of the callback function.
+ * @param fn Free function for the postprocess.
+ * @return std::unique_ptr<Resizer>
+ */
+template <
+  typename F, std::enable_if_t<std::is_convertible_v<F, void (*)(const common::Image &)>, int> = 0>
+inline std::unique_ptr<Resizer> create_resizer(F fn)
+{
+  auto processor = create_resizer();
+  auto fp = static_cast<void (*)(const common::Image &)>(fn);
+  if (fp) processor->register_postprocess(fp);
+  return processor;
+}
+
+/**
+ * @brief Create a resizer object with a member function for the postprocess.
+ *
+ * @tparam Obj The type of the object.
+ * @tparam Method The type of the member function.
+ * @param obj Pointer to the object.
+ * @return std::unique_ptr<Resizer>
+ */
+template <typename Obj, void (Obj::*Method)(const common::Image &)>
+inline std::unique_ptr<Resizer> create_resizer(Obj * obj)
+{
+  auto processor = create_resizer();
   processor->register_postprocess<Obj, Method>(obj);
   return processor;
 }
