@@ -10,6 +10,8 @@
   <arg name="output/image_rect" default="/image_rect"/>
   <arg name="output/image_rect/camera_info" default="/image_rect/camera_info"/>
   <arg name="output/image_rect/compressed" default="/image_rect/compressed"/>
+  <arg name="output/image_resized" default="/image_resized"/>
+  <arg name="output/image_resized/camera_info" default="/image_resized/camera_info"/>
 
   <node pkg="accelerated_image_processor_ros" exec="accelerated_image_processor_ros_imgproc_node" output="screen">
     <param from="$(var param_path)" allow_substs="true"/>
@@ -19,5 +21,7 @@
     <remap from="image_rect" to="$(var output/image_rect)"/>
     <remap from="image_rect/camera_info" to="$(var output/image_rect/camera_info)"/>
     <remap from="image_rect/compressed" to="$(var output/image_rect/compressed)"/>
+    <remap from="image_resized" to="$(var output/image_resized)"/>
+    <remap from="image_resized/camera_info" to="$(var output/image_resized/camera_info)"/>
   </node>
 </launch>

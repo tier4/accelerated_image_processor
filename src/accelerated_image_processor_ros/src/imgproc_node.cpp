@@ -21,6 +21,9 @@
 #include <chrono>
 #include <exception>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -31,6 +34,8 @@ ImgProcNode::ImgProcNode(const rclcpp::NodeOptions & options) : Node("imgproc_no
   auto max_task_length = this->declare_parameter<int>("max_task_length");
   auto compression_type = this->declare_parameter<std::string>("compressor.type");
   auto do_rectify = this->declare_parameter<bool>("rectifier.do_rectify");
+  // Declared with a default so that parameter files written before the resizer keep working.
+  auto do_resize = this->declare_parameter<bool>("resizer.do_resize", false);
 
   use_jpeg_compression_ =
     compression::to_compression_type(compression_type) == compression::CompressionType::JPEG;
@@ -57,6 +62,19 @@ ImgProcNode::ImgProcNode(const rclcpp::NodeOptions & options) : Node("imgproc_no
     fetch_parameters(this, rectified_compressor_.get(), "compressor");
   }
 
+  // resizer
+  if (do_resize) {
+    raw_resizer_ = pipeline::create_resizer<ImgProcNode, &ImgProcNode::publish_resized>(this);
+    fetch_parameters(this, raw_resizer_.get(), "resizer");
+
+    // Fail at startup instead of in the worker thread.
+    raw_resizer_->interpolation();
+    if (!raw_resizer_->is_ready()) {
+      throw std::invalid_argument(
+        "resizer.do_resize is true, but neither resizer.width nor resizer.height is positive");
+    }
+  }
+
   qos_request_timer_ = rclcpp::create_timer(
     this, this->get_clock(), std::chrono::milliseconds(100),
     [this, do_rectify, max_task_length]() { this->determine_qos(do_rectify, max_task_length); });
@@ -67,11 +85,14 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
   auto image_topic = this->get_node_topics_interface()->resolve_topic_name("image_raw", false);
   auto info_topic = this->get_node_topics_interface()->resolve_topic_name("camera_info", false);
 
+  const bool do_resize = raw_resizer_ != nullptr;
+  const bool use_camera_info = do_rectify || do_resize;
+
   rclcpp::QoS image_qos(1), info_qos(1);
   constexpr int throttle_period_ms = 1000;
   if (
     !find_qos(this, image_topic, image_qos, throttle_period_ms) ||
-    (do_rectify && !find_qos(this, info_topic, info_qos, throttle_period_ms))) {
+    (use_camera_info && !find_qos(this, info_topic, info_qos, throttle_period_ms))) {
     RCLCPP_ERROR_THROTTLE(
       this->get_logger(), *this->get_clock(), throttle_period_ms,
       "Failed to find image QoS settings");
@@ -92,12 +113,14 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
 
   compression_worker_.emplace(max_task_length);
 
-  if (do_rectify) {
+  if (use_camera_info) {
     info_subscription_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
       info_topic, info_qos, [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
         this->on_camera_info(msg);
       });
+  }
 
+  if (do_rectify) {
     rectified_raw_publisher_ =
       this->create_publisher<sensor_msgs::msg::Image>("image_rect", image_qos);
     rectified_info_publisher_ =
@@ -112,6 +135,18 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
     }
 
     rectification_worker_.emplace(max_task_length);
+  }
+
+  if (do_resize) {
+    resized_raw_publisher_ =
+      this->create_publisher<sensor_msgs::msg::Image>("image_resized", image_qos);
+    resized_info_publisher_ =
+      this->create_publisher<sensor_msgs::msg::CameraInfo>("image_resized/camera_info", info_qos);
+
+    // The resized image feeds consumers that want the newest frame, so a frame that is still
+    // waiting when the next one arrives is dropped instead of queued up to max_task_length.
+    constexpr size_t resize_queue_length = 1;
+    resize_worker_.emplace(resize_queue_length);
   }
 
   // once all queries received, stop the timer callback
@@ -153,13 +188,29 @@ void ImgProcNode::on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg)
       }
     });
   }
+
+  // raw image resizing
+  if (resize_worker_) {
+    resize_worker_->add_task([this, image, msg]() { raw_resizer_->process(*image); });
+  }
 }
 
 void ImgProcNode::on_camera_info(const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg)
 {
   auto camera_info = from_ros_info(*msg);
-  raw_rectifier_->set_camera_info(camera_info);
-  info_subscription_.reset();
+
+  if (raw_rectifier_ && !raw_rectifier_->is_ready()) {
+    raw_rectifier_->set_camera_info(camera_info);
+  }
+
+  if (!raw_resizer_) {
+    // The rectifier needs the camera info only once.
+    info_subscription_.reset();
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(raw_camera_info_mtx_);
+  raw_camera_info_ = std::move(camera_info);
 }
 
 void ImgProcNode::publish_compressed(const common::Image & image)
@@ -198,6 +249,41 @@ void ImgProcNode::publish_rectified_compressed(const common::Image & image)
       rectified_compressed_publisher_)
       ->publish(std::move(compressed));
   }
+}
+
+void ImgProcNode::publish_resized(const common::Image & image)
+{
+  auto raw = std::make_unique<sensor_msgs::msg::Image>(to_ros_raw(image));
+  const auto header = raw->header;
+  resized_raw_publisher_->publish(std::move(raw));
+
+  std::optional<common::CameraInfo> resized_info;
+  {
+    std::lock_guard<std::mutex> lock(raw_camera_info_mtx_);
+    if (raw_camera_info_) {
+      resized_info = raw_resizer_->resize_camera_info(raw_camera_info_.value());
+    }
+  }
+
+  constexpr int throttle_period_ms = 5000;
+  if (!resized_info) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), throttle_period_ms,
+      "No camera info received yet; publishing the resized image without it");
+    return;
+  }
+  if (resized_info->width != image.width || resized_info->height != image.height) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), throttle_period_ms,
+      "Camera info does not match the image size (resized: %ux%u vs %ux%u); not publishing it",
+      resized_info->width, resized_info->height, image.width, image.height);
+    return;
+  }
+
+  // The camera info describes the frame that was just published, so it carries its header.
+  auto info = std::make_unique<sensor_msgs::msg::CameraInfo>(to_ros_info(resized_info.value()));
+  info->header = header;
+  resized_info_publisher_->publish(std::move(info));
 }
 }  // namespace accelerated_image_processor::ros
 

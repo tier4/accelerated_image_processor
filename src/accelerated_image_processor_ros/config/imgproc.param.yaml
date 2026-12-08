@@ -7,3 +7,8 @@
     rectifier:
       do_rectify: true
       alpha: 0.0
+    resizer:
+      do_resize: false
+      width: 0
+      height: 0
+      interpolation: area
