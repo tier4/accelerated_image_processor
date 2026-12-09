@@ -22,6 +22,7 @@
 #include <nppdefs.h>
 #include <nppi.h>
 
+#include <cstddef>
 #include <iostream>
 #endif
 
@@ -169,11 +170,18 @@ private:
   /**
    * @brief Report a failed step and return an invalid image, which makes process() return
    * std::nullopt.
+   *
+   * Only the first failure and then every 100th one are printed, so that an error that repeats
+   * on every frame does not flood the log.
    */
   template <typename T>
-  static common::Image fail(const char * step, const T & detail)
+  common::Image fail(const char * step, const T & detail)
   {
-    std::cerr << "NppResizer: " << step << " failed: " << detail << std::endl;
+    constexpr size_t report_every = 100;
+    if (failure_count_++ % report_every == 0) {
+      std::cerr << "NppResizer: " << step << " failed: " << detail << " (failure " << failure_count_
+                << ")" << std::endl;
+    }
     return {};
   }
 
@@ -185,6 +193,7 @@ private:
   int dst_step_{0};
   ImageSize src_size_{0, 0};
   ImageSize dst_size_{0, 0};
+  size_t failure_count_{0};
 };
 
 std::unique_ptr<Resizer> make_npp_resizer()
