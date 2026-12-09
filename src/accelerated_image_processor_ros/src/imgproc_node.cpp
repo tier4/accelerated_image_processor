@@ -86,19 +86,62 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
   auto info_topic = this->get_node_topics_interface()->resolve_topic_name("camera_info", false);
 
   const bool do_resize = raw_resizer_ != nullptr;
-  const bool use_camera_info = do_rectify || do_resize;
 
-  rclcpp::QoS image_qos(1), info_qos(1);
+  rclcpp::QoS info_qos(1);
   constexpr int throttle_period_ms = 1000;
-  if (
-    !find_qos(this, image_topic, image_qos, throttle_period_ms) ||
-    (use_camera_info && !find_qos(this, info_topic, info_qos, throttle_period_ms))) {
-    RCLCPP_ERROR_THROTTLE(
-      this->get_logger(), *this->get_clock(), throttle_period_ms,
-      "Failed to find image QoS settings");
-    return;
+  const bool has_info_qos =
+    (do_rectify || do_resize) && find_qos(this, info_topic, info_qos, throttle_period_ms);
+
+  // Compression and rectification start as soon as their inputs are there. The resizer is set up
+  // separately below, so that a missing camera info delays only the resized image.
+  if (!image_subscription_) {
+    rclcpp::QoS image_qos(1);
+    if (
+      !find_qos(this, image_topic, image_qos, throttle_period_ms) ||
+      (do_rectify && !has_info_qos)) {
+      RCLCPP_ERROR_THROTTLE(
+        this->get_logger(), *this->get_clock(), throttle_period_ms,
+        "Failed to find image QoS settings");
+      return;
+    }
+    image_qos_ = image_qos;
+    setup_image_pipeline(do_rectify, max_task_length, image_topic, info_topic, image_qos, info_qos);
   }
 
+  if (do_resize) {
+    if (!has_info_qos) {
+      RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 5000,
+        "Waiting for a camera info publisher before resizing; other outputs are not affected");
+      return;
+    }
+
+    if (!info_subscription_) {
+      info_subscription_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+        info_topic, info_qos, [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+          this->on_camera_info(msg);
+        });
+    }
+
+    resized_raw_publisher_ =
+      this->create_publisher<sensor_msgs::msg::Image>("image_resized", image_qos_.value());
+    resized_info_publisher_ =
+      this->create_publisher<sensor_msgs::msg::CameraInfo>("image_resized/camera_info", info_qos);
+
+    // The resized image feeds consumers that want the newest frame, so a frame that is still
+    // waiting when the next one arrives is dropped instead of queued up to max_task_length.
+    constexpr size_t resize_queue_length = 1;
+    resize_worker_.emplace(resize_queue_length);
+  }
+
+  // once all queries received, stop the timer callback
+  qos_request_timer_->cancel();
+}
+
+void ImgProcNode::setup_image_pipeline(
+  const bool do_rectify, const int max_task_length, const std::string & image_topic,
+  const std::string & info_topic, const rclcpp::QoS & image_qos, const rclcpp::QoS & info_qos)
+{
   image_subscription_ = this->create_subscription<sensor_msgs::msg::Image>(
     image_topic, image_qos,
     [this](const sensor_msgs::msg::Image::ConstSharedPtr msg) { this->on_image(msg); });
@@ -113,14 +156,12 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
 
   compression_worker_.emplace(max_task_length);
 
-  if (use_camera_info) {
+  if (do_rectify) {
     info_subscription_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
       info_topic, info_qos, [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
         this->on_camera_info(msg);
       });
-  }
 
-  if (do_rectify) {
     rectified_raw_publisher_ =
       this->create_publisher<sensor_msgs::msg::Image>("image_rect", image_qos);
     rectified_info_publisher_ =
@@ -136,21 +177,6 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
 
     rectification_worker_.emplace(max_task_length);
   }
-
-  if (do_resize) {
-    resized_raw_publisher_ =
-      this->create_publisher<sensor_msgs::msg::Image>("image_resized", image_qos);
-    resized_info_publisher_ =
-      this->create_publisher<sensor_msgs::msg::CameraInfo>("image_resized/camera_info", info_qos);
-
-    // The resized image feeds consumers that want the newest frame, so a frame that is still
-    // waiting when the next one arrives is dropped instead of queued up to max_task_length.
-    constexpr size_t resize_queue_length = 1;
-    resize_worker_.emplace(resize_queue_length);
-  }
-
-  // once all queries received, stop the timer callback
-  qos_request_timer_->cancel();
 }
 
 void ImgProcNode::on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg)
@@ -191,7 +217,7 @@ void ImgProcNode::on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg)
 
   // raw image resizing
   if (resize_worker_) {
-    resize_worker_->add_task([this, image, msg]() { raw_resizer_->process(*image); });
+    resize_worker_->add_task([this, image]() { raw_resizer_->process(*image); });
   }
 }
 

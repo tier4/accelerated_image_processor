@@ -56,6 +56,8 @@ This is meant for consumers that downscale the image anyway, such as a detector 
 
 Set at least one of `resizer.width` and `resizer.height`. If only one is set, the other follows from the aspect ratio of the input. The node refuses to start if resizing is enabled and both are `0`.
 
+Resizing starts once a publisher of `camera_info` is found. Until then the node logs a warning and `image_resized` is not published; compression of `image_raw` is not held back by this.
+
 The resized image is always made from the raw image, not from the rectified one. See [Resizing](../accelerated_image_processor_pipeline/README.md#resizing) for the interpolation modes and for how the camera info is scaled.
 
 Unlike compression and rectification, which queue up to `max_task_length` frames, a frame that is still waiting to be resized is dropped as soon as a newer one arrives.

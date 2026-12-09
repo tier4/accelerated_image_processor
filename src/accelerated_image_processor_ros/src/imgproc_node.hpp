@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 
 namespace accelerated_image_processor::ros
 {
@@ -45,6 +46,13 @@ private:
    * @param max_task_length Maximum task length.
    */
   void determine_qos(const bool do_rectify, const int max_task_length);
+
+  /**
+   * @brief Create the image subscription and everything compression and rectification need.
+   */
+  void setup_image_pipeline(
+    const bool do_rectify, const int max_task_length, const std::string & image_topic,
+    const std::string & info_topic, const rclcpp::QoS & image_qos, const rclcpp::QoS & info_qos);
 
   /**
    * @brief Callback function for image messages.
@@ -94,6 +102,7 @@ private:
   // --- subscriptions and publishers ---
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
+  std::optional<rclcpp::QoS> image_qos_;  //!< QoS of the input image, once it is known
 
   rclcpp::PublisherBase::SharedPtr compressed_publisher_;
 
