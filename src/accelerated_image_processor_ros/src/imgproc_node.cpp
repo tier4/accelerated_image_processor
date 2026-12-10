@@ -18,6 +18,8 @@
 #include "accelerated_image_processor_ros/parameter.hpp"
 #include "accelerated_image_processor_ros/qos.hpp"
 
+#include <sensor_msgs/distortion_models.hpp>
+
 #include <chrono>
 #include <exception>
 #include <memory>
@@ -132,6 +134,9 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
     // waiting when the next one arrives is dropped instead of queued up to max_task_length.
     constexpr size_t resize_queue_length = 1;
     resize_worker_.emplace(resize_queue_length);
+    // Set last: on_image may already be running in another thread, and it must not touch the
+    // worker or the publishers above before they exist.
+    resize_ready_.store(true);
   }
 
   // once all queries received, stop the timer callback
@@ -216,17 +221,15 @@ void ImgProcNode::on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg)
   }
 
   // raw image resizing
-  if (resize_worker_) {
+  if (resize_ready_.load()) {
     resize_worker_->add_task([this, image]() { raw_resizer_->process(*image); });
   }
 }
 
 void ImgProcNode::on_camera_info(const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg)
 {
-  auto camera_info = from_ros_info(*msg);
-
   if (raw_rectifier_ && !raw_rectifier_->is_ready()) {
-    raw_rectifier_->set_camera_info(camera_info);
+    raw_rectifier_->set_camera_info(from_ros_info(*msg));
   }
 
   if (!raw_resizer_) {
@@ -236,7 +239,7 @@ void ImgProcNode::on_camera_info(const sensor_msgs::msg::CameraInfo::ConstShared
   }
 
   std::lock_guard<std::mutex> lock(raw_camera_info_mtx_);
-  raw_camera_info_ = std::move(camera_info);
+  raw_camera_info_ = msg;
 }
 
 void ImgProcNode::publish_compressed(const common::Image & image)
@@ -283,12 +286,20 @@ void ImgProcNode::publish_resized(const common::Image & image)
   const auto header = raw->header;
   resized_raw_publisher_->publish(std::move(raw));
 
-  std::optional<common::CameraInfo> resized_info;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr raw_info;
   {
     std::lock_guard<std::mutex> lock(raw_camera_info_mtx_);
-    if (raw_camera_info_) {
-      resized_info = raw_resizer_->resize_camera_info(raw_camera_info_.value());
-    }
+    raw_info = raw_camera_info_;
+  }
+
+  std::optional<common::CameraInfo> resized_info;
+  if (raw_info) {
+    // Resizing scales the size, K, P and the ROI and does not look at the distortion model. The
+    // conversion rejects models the common package does not know, including the empty one of an
+    // uncalibrated camera, so a known model stands in here and the original is put back below.
+    auto geometry = *raw_info;
+    geometry.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+    resized_info = raw_resizer_->resize_camera_info(from_ros_info(geometry));
   }
 
   constexpr int throttle_period_ms = 5000;
@@ -309,6 +320,7 @@ void ImgProcNode::publish_resized(const common::Image & image)
   // The camera info describes the frame that was just published, so it carries its header.
   auto info = std::make_unique<sensor_msgs::msg::CameraInfo>(to_ros_info(resized_info.value()));
   info->header = header;
+  info->distortion_model = raw_info->distortion_model;
   resized_info_publisher_->publish(std::move(info));
 }
 }  // namespace accelerated_image_processor::ros
