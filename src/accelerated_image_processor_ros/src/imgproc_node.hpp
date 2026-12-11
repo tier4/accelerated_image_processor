@@ -28,7 +28,9 @@
 #include <sensor_msgs/msg/image.hpp>
 
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 
 namespace accelerated_image_processor::ros
 {
@@ -46,13 +48,21 @@ private:
   void determine_qos(const bool do_rectify, const int max_task_length);
 
   /**
+   * @brief Create the image subscription and everything compression and rectification need.
+   */
+  void setup_image_pipeline(
+    const bool do_rectify, const int max_task_length, const std::string & image_topic,
+    const std::string & info_topic, const rclcpp::QoS & image_qos, const rclcpp::QoS & info_qos);
+
+  /**
    * @brief Callback function for image messages.
    * @param msg Shared pointer to the received image message.
    */
   void on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg);
 
   /**
-   * @brief Callback function for camera info messages. This callback is called only once.
+   * @brief Callback function for camera info messages. This callback is called only once unless
+   * resizing is enabled, in which case the latest camera info is kept for the resized output.
    * @param msg Shared pointer to the received camera info message.
    */
   void on_camera_info(const sensor_msgs::msg::CameraInfo::ConstSharedPtr msg);
@@ -75,15 +85,24 @@ private:
    */
   void publish_rectified_compressed(const common::Image & image);
 
+  /**
+   * @brief Callback function for publishing resized raw images and camera info.
+   * @param image The resized image to be published.
+   */
+  void publish_resized(const common::Image & image);
+
   // --- image processors ---
   std::unique_ptr<compression::Compressor> raw_compressor_;
 
   std::unique_ptr<pipeline::Rectifier> raw_rectifier_;
   std::unique_ptr<compression::Compressor> rectified_compressor_;
 
+  std::unique_ptr<pipeline::Resizer> raw_resizer_;
+
   // --- subscriptions and publishers ---
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
+  std::optional<rclcpp::QoS> image_qos_;  //!< QoS of the input image, once it is known
 
   rclcpp::PublisherBase::SharedPtr compressed_publisher_;
 
@@ -91,10 +110,18 @@ private:
   rclcpp::PublisherBase::SharedPtr rectified_compressed_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr rectified_info_publisher_;
 
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr resized_raw_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr resized_info_publisher_;
+
   rclcpp::TimerBase::SharedPtr qos_request_timer_;
 
   std::optional<TaskWorker> compression_worker_;
   std::optional<TaskWorker> rectification_worker_;
+  std::optional<TaskWorker> resize_worker_;
+
+  //!< Latest camera info of the raw image; written by the subscription, read by the resize worker.
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr raw_camera_info_;  //!< Latest input camera info
+  std::mutex raw_camera_info_mtx_;
 
   bool use_jpeg_compression_;
 };

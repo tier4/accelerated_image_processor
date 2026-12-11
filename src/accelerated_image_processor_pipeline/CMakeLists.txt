@@ -33,8 +33,14 @@ endif()
 
 add_library(
   ${PROJECT_NAME} SHARED
-  src/builder.cpp src/rectifier/cpu.cpp src/rectifier/npp.cpp
-  src/rectifier/opencv_cuda.cpp src/rectifier/utility.cpp)
+  src/builder.cpp
+  src/rectifier/cpu.cpp
+  src/rectifier/npp.cpp
+  src/rectifier/opencv_cuda.cpp
+  src/rectifier/utility.cpp
+  src/resizer/cpu.cpp
+  src/resizer/npp.cpp
+  src/resizer/resizer.cpp)
 
 target_compile_definitions(
   ${PROJECT_NAME}
@@ -67,8 +73,9 @@ install(TARGETS ${PROJECT_NAME} EXPORT export_${PROJECT_NAME})
 install(DIRECTORY include/${PROJECT_NAME} DESTINATION include)
 
 if(BUILD_TESTING)
-  set(test_files test/builder.cpp test/cpu_rectifier.cpp test/npp_rectifier.cpp
-                 test/opencv_cuda_rectifier.cpp)
+  set(test_files
+      test/builder.cpp test/cpu_rectifier.cpp test/npp_rectifier.cpp
+      test/opencv_cuda_rectifier.cpp test/cpu_resizer.cpp test/npp_resizer.cpp)
   foreach(test_file IN LISTS test_files)
     get_filename_component(test_file_name ${test_file} NAME)
     ament_auto_add_gtest(${test_file_name}_${PROJECT_NAME} ${test_file})

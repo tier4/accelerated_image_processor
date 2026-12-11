@@ -48,6 +48,34 @@
             }
           },
           "required": ["do_rectify", "alpha"]
+        },
+        "resizer": {
+          "type": "object",
+          "properties": {
+            "do_resize": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether to publish a resized copy of the raw image"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "description": "Width of the resized image. 0 derives it from the height, keeping the aspect ratio"
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "description": "Height of the resized image. 0 derives it from the width, keeping the aspect ratio"
+            },
+            "interpolation": {
+              "type": "string",
+              "default": "area",
+              "enum": ["area", "linear"],
+              "description": "Interpolation used for resizing"
+            }
+          }
         }
       },
       "required": ["compressor", "rectifier"]
