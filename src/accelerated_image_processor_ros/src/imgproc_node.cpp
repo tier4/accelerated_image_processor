@@ -133,10 +133,11 @@ void ImgProcNode::determine_qos(const bool do_rectify, const int max_task_length
     // The resized image feeds consumers that want the newest frame, so a frame that is still
     // waiting when the next one arrives is dropped instead of queued up to max_task_length.
     constexpr size_t resize_queue_length = 1;
+    // on_image may already be subscribed at this point and reads resize_worker_. That is safe
+    // also with a multi-threaded executor: this timer and the image subscription are both in the
+    // node's default callback group, which is MutuallyExclusive, so they never run at the same
+    // time. Keep them in the same group.
     resize_worker_.emplace(resize_queue_length);
-    // Set last: on_image may already be running in another thread, and it must not touch the
-    // worker or the publishers above before they exist.
-    resize_ready_.store(true);
   }
 
   // once all queries received, stop the timer callback
@@ -221,7 +222,7 @@ void ImgProcNode::on_image(const sensor_msgs::msg::Image::ConstSharedPtr msg)
   }
 
   // raw image resizing
-  if (resize_ready_.load()) {
+  if (resize_worker_) {
     resize_worker_->add_task([this, image]() { raw_resizer_->process(*image); });
   }
 }

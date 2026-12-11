@@ -27,7 +27,6 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
-#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -119,7 +118,6 @@ private:
   std::optional<TaskWorker> compression_worker_;
   std::optional<TaskWorker> rectification_worker_;
   std::optional<TaskWorker> resize_worker_;
-  std::atomic<bool> resize_ready_{false};  //!< True once the resize worker and publishers exist
 
   //!< Latest camera info of the raw image; written by the subscription, read by the resize worker.
   sensor_msgs::msg::CameraInfo::ConstSharedPtr raw_camera_info_;  //!< Latest input camera info
