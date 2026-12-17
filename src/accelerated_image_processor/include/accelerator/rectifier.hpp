@@ -67,6 +67,7 @@ private:
     Npp8u *dst_;
     int src_step_;
     int dst_step_;
+    NppStreamContext npp_stream_ctx_{};
 };
 #endif
 
