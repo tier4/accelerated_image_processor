@@ -43,6 +43,33 @@
 
 namespace Rectifier {
 
+#if NPP_AVAILABLE
+// The NPP stream context for a CUDA stream on the current device, for the NPP functions with the
+// _Ctx suffix. CUDA 13 removed the NPP functions without it, and nppSetStream with them; the _Ctx
+// functions and NppStreamContext are the same from CUDA 10.1 on (CUDA 12 and 13 alike).
+static NppStreamContext make_npp_stream_context(cudaStream_t stream) {
+    NppStreamContext ctx{};
+    ctx.hStream = stream;
+    CHECK_CUDA(cudaGetDevice(&ctx.nCudaDeviceId));
+    CHECK_CUDA(cudaDeviceGetAttribute(&ctx.nMultiProcessorCount,
+                                      cudaDevAttrMultiProcessorCount, ctx.nCudaDeviceId));
+    CHECK_CUDA(cudaDeviceGetAttribute(&ctx.nMaxThreadsPerMultiProcessor,
+                                      cudaDevAttrMaxThreadsPerMultiProcessor, ctx.nCudaDeviceId));
+    CHECK_CUDA(cudaDeviceGetAttribute(&ctx.nMaxThreadsPerBlock,
+                                      cudaDevAttrMaxThreadsPerBlock, ctx.nCudaDeviceId));
+    int shared_mem_per_block = 0;
+    CHECK_CUDA(cudaDeviceGetAttribute(&shared_mem_per_block,
+                                      cudaDevAttrMaxSharedMemoryPerBlock, ctx.nCudaDeviceId));
+    ctx.nSharedMemPerBlock = static_cast<size_t>(shared_mem_per_block);
+    CHECK_CUDA(cudaDeviceGetAttribute(&ctx.nCudaDevAttrComputeCapabilityMajor,
+                                      cudaDevAttrComputeCapabilityMajor, ctx.nCudaDeviceId));
+    CHECK_CUDA(cudaDeviceGetAttribute(&ctx.nCudaDevAttrComputeCapabilityMinor,
+                                      cudaDevAttrComputeCapabilityMinor, ctx.nCudaDeviceId));
+    CHECK_CUDA(cudaStreamGetFlags(ctx.hStream, &ctx.nStreamFlags));
+    return ctx;
+}
+#endif
+
 [[deprecated("Use compute_maps_opencv instead")]]
 [[maybe_unused]]
 static void compute_maps(int width, int height, const double *D, const double *P,
@@ -130,7 +157,7 @@ NPPRectifier::NPPRectifier(int width, int height,
                            const Npp32f *map_x, const Npp32f *map_y)
     : pxl_map_x_(nullptr), pxl_map_y_(nullptr) {
     cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
-    nppSetStream(stream_);
+    npp_stream_ctx_ = make_npp_stream_context(stream_);
 
     pxl_map_x_ = nppiMalloc_32f_C1(width, height, &pxl_map_x_step_);
     if (pxl_map_x_ == nullptr) {
@@ -160,8 +187,7 @@ NPPRectifier::NPPRectifier(int width, int height,
 
 NPPRectifier::NPPRectifier(const CameraInfo& info, double alpha) {
     cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
-
-    nppSetStream(stream_);
+    npp_stream_ctx_ = make_npp_stream_context(stream_);
 
     pxl_map_x_ = nppiMalloc_32f_C1(info.width, info.height, &pxl_map_x_step_);
     if (pxl_map_x_ == nullptr) {
@@ -224,7 +250,6 @@ NPPRectifier::~NPPRectifier() {
 }
 
 Image::UniquePtr NPPRectifier::rectify(const Image &msg) {
-    nppSetStream(stream_);
     Image::UniquePtr result = std::make_unique<Image>();
     result->header = msg.header;
     result->height = msg.height;
@@ -243,10 +268,10 @@ Image::UniquePtr NPPRectifier::rectify(const Image &msg) {
 
     NppiInterpolationMode interpolation = NPPI_INTER_LINEAR;
 
-    CHECK_NPP(nppiRemap_8u_C3R(
+    CHECK_NPP(nppiRemap_8u_C3R_Ctx(
         src_, src_size, src_step_, src_roi,
         pxl_map_x_, pxl_map_x_step_, pxl_map_y_, pxl_map_y_step_,
-        dst_, dst_step_, dst_roi_size, interpolation));
+        dst_, dst_step_, dst_roi_size, interpolation, npp_stream_ctx_));
 
     CHECK_CUDA(cudaMemcpy2DAsync(static_cast<void*>(result->data.data()),
                                  result->step,
