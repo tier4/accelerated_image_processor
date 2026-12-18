@@ -29,6 +29,39 @@
 namespace accelerated_image_processor::pipeline
 {
 #ifdef NPP_AVAILABLE
+namespace
+{
+/**
+ * @brief The NPP stream context for a CUDA stream on the current device, for the NPP functions
+ * with the _Ctx suffix. CUDA 13 removed the NPP functions without it, and nppSetStream with them;
+ * the _Ctx functions and NppStreamContext are the same from CUDA 10.1 on (CUDA 12 and 13 alike).
+ */
+NppStreamContext make_npp_stream_context(cudaStream_t stream)
+{
+  NppStreamContext ctx{};
+  ctx.hStream = stream;
+  CHECK_CUDA(cudaGetDevice(&ctx.nCudaDeviceId));
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &ctx.nMultiProcessorCount, cudaDevAttrMultiProcessorCount, ctx.nCudaDeviceId));
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &ctx.nMaxThreadsPerMultiProcessor, cudaDevAttrMaxThreadsPerMultiProcessor, ctx.nCudaDeviceId));
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &ctx.nMaxThreadsPerBlock, cudaDevAttrMaxThreadsPerBlock, ctx.nCudaDeviceId));
+  int shared_mem_per_block = 0;
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &shared_mem_per_block, cudaDevAttrMaxSharedMemoryPerBlock, ctx.nCudaDeviceId));
+  ctx.nSharedMemPerBlock = static_cast<size_t>(shared_mem_per_block);
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &ctx.nCudaDevAttrComputeCapabilityMajor, cudaDevAttrComputeCapabilityMajor,
+    ctx.nCudaDeviceId));
+  CHECK_CUDA(cudaDeviceGetAttribute(
+    &ctx.nCudaDevAttrComputeCapabilityMinor, cudaDevAttrComputeCapabilityMinor,
+    ctx.nCudaDeviceId));
+  CHECK_CUDA(cudaStreamGetFlags(ctx.hStream, &ctx.nStreamFlags));
+  return ctx;
+}
+}  // namespace
+
 /**
  * @brief Rectifier using NPP.
  */
@@ -38,7 +71,7 @@ public:
   NppRectifier() : Rectifier(RectifierBackend::NPP)
   {
     cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
-    nppSetStream(stream_);
+    npp_stream_ctx_ = make_npp_stream_context(stream_);
   }
   ~NppRectifier() override
   {
@@ -82,9 +115,9 @@ private:
       src_, src_step_, image.data.data(), image.step, image.width * 3, image.height,
       cudaMemcpyHostToDevice, stream_));
 
-    CHECK_NPP(nppiRemap_8u_C3R(
+    CHECK_NPP(nppiRemap_8u_C3R_Ctx(
       src_, src_size, src_step_, src_roi, map_x_, map_x_step_, map_y_, map_y_step_, dst_, dst_step_,
-      dst_roi_size, NPPI_INTER_LINEAR));
+      dst_roi_size, NPPI_INTER_LINEAR, npp_stream_ctx_));
 
     CHECK_CUDA(cudaMemcpy2DAsync(
       static_cast<void *>(result.data.data()), result.step, static_cast<const void *>(dst_),
@@ -134,6 +167,7 @@ private:
   int src_step_{0};
   int dst_step_{0};
   cudaStream_t stream_;
+  NppStreamContext npp_stream_ctx_{};
 };
 
 std::unique_ptr<Rectifier> make_npp_rectifier()
