@@ -17,18 +17,27 @@ ament_auto_find_build_dependencies()
 
 # --- NPP available? ---
 find_package(CUDAToolkit)
+# Use the library paths found here rather than the CUDA::npp* targets:
+# FindCUDAToolkit does not create those targets when NPP is installed outside
+# the CUDA toolkit's library directory, e.g. in a DriveOS cross build.
+find_library(CUDA_nppc_LIBRARY nppc ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
 find_library(CUDA_nppicc_LIBRARY nppicc ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
 find_library(CUDA_nppidei_LIBRARY nppidei
              ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
 find_library(CUDA_nppig_LIBRARY nppig ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
 find_library(CUDA_nppisu_LIBRARY nppisu ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES})
-if(CUDA_nppicc_LIBRARY
+if(CUDA_nppc_LIBRARY
+   AND CUDA_nppicc_LIBRARY
    AND CUDA_nppidei_LIBRARY
    AND CUDA_nppig_LIBRARY
    AND CUDA_nppisu_LIBRARY)
   set(NPP_FOUND TRUE)
+  set(NPP_LIBRARIES
+      ${CUDA_nppc_LIBRARY} ${CUDA_nppicc_LIBRARY} ${CUDA_nppidei_LIBRARY}
+      ${CUDA_nppig_LIBRARY} ${CUDA_nppisu_LIBRARY})
 else()
   set(NPP_FOUND FALSE)
+  set(NPP_LIBRARIES "")
 endif()
 
 add_library(
@@ -46,15 +55,8 @@ target_include_directories(
 target_include_directories(
   ${PROJECT_NAME}
   PRIVATE $<$<BOOL:${CUDAToolkit_FOUND}>:${CUDAToolkit_INCLUDE_DIRS}>)
-target_link_libraries(
-  ${PROJECT_NAME}
-  ${OpenCV_LIBRARIES}
-  $<$<TARGET_EXISTS:CUDA::nppc>:CUDA::nppc>
-  $<$<TARGET_EXISTS:CUDA::nppicc>:CUDA::nppicc>
-  $<$<TARGET_EXISTS:CUDA::nppidei>:CUDA::nppidei>
-  $<$<TARGET_EXISTS:CUDA::nppig>:CUDA::nppig>
-  $<$<TARGET_EXISTS:CUDA::nppisu>:CUDA::nppisu>
-  $<$<TARGET_EXISTS:CUDA::cudart>:CUDA::cudart>)
+target_link_libraries(${PROJECT_NAME} ${OpenCV_LIBRARIES} ${NPP_LIBRARIES}
+                      $<$<TARGET_EXISTS:CUDA::cudart>:CUDA::cudart>)
 ament_target_dependencies(${PROJECT_NAME} accelerated_image_processor_common)
 
 set_property(
